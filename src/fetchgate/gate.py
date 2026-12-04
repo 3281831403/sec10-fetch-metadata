@@ -7,7 +7,7 @@ They are validated in order and folded into a single isolation verdict.
 
 from __future__ import annotations
 
-SITE_RANK = {"same-origin": 0, "same-site": 1, "cross-site": 3, "none": 2}
+SITE_RANK = {"same-origin": 0, "same-site": 1, "cross-site": 2, "none": 3}
 DEST_KIND = {
     "document": "active",
     "iframe": "active",
@@ -18,7 +18,7 @@ DEST_KIND = {
     "audio": "passive",
     "video": "passive",
     "font": "passive",
-    "empty": "active",
+    "empty": "passive",
 }
 MODES = ("navigate", "cors", "no-cors", "same-origin", "websocket")
 METHODS = ("get", "head", "post", "put", "patch", "delete")
@@ -28,7 +28,7 @@ EVENTS = ("enforce", "report", "close")
 TERMINAL = ("closed",)
 TRANSITIONS = {
     ("observed", "enforce"): "enforced",
-    ("enforced", "report"): "enforced",
+    ("enforced", "report"): "reported",
     ("reported", "close"): "closed",
 }
 _ERROR = "invalid fetch metadata"
@@ -39,19 +39,19 @@ def parse_metadata(text):
     if not isinstance(text, str):
         raise ValueError(_ERROR)
     fields = {}
-    for part in (item.strip() for item in text.split(";")):
+    for item in text.split(";"):
+        part = item.strip()
         if not part:
-            continue
+            raise ValueError(_ERROR)
         key, separator, value = part.partition("=")
         key = key.strip().lower()
         value = value.strip().lower()
         if not separator or not key or not value:
             raise ValueError(_ERROR)
         if key not in FIELDS:
-            continue
+            raise ValueError(_ERROR)
         if key in fields:
-            fields[key] = value
-            continue
+            raise ValueError(_ERROR)
         fields[key] = value
     for name in FIELDS:
         if name not in fields:
@@ -84,7 +84,7 @@ def check_mode(mode):
     if not isinstance(mode, str):
         raise ValueError(_ERROR)
     key = mode.strip().lower()
-    if key not in MODES[:4]:
+    if key not in MODES:
         raise ValueError(_ERROR)
     return key
 
@@ -107,14 +107,14 @@ def isolation_policy(site, dest, mode, method):
     method = check_method(method)
     if rank == 3:
         return "block"
-    if mode == "navigate":
+    if mode == "navigate" and kind == "active":
         return "allow"
     if rank == 2 and kind == "active" and method not in ("get", "head"):
         return "block"
     if rank == 2:
         return "isolate"
     if rank == 1:
-        return "allow"
+        return "allow" if mode == "cors" else "isolate"
     return "allow"
 
 
@@ -123,7 +123,7 @@ def gate_state(state, event):
     if state not in STATES or event not in EVENTS:
         raise ValueError(_ERROR)
     if state in TERMINAL:
-        return "observed"
+        raise ValueError(_ERROR)
     try:
         return TRANSITIONS[(state, event)]
     except KeyError:
@@ -179,13 +179,13 @@ def evaluate(text, ctx):
     decision = isolation_policy(fields["site"], fields["dest"], fields["mode"], fields["method"])
     if decision == "block":
         return result
-    result["kind"] = kind
     result["stage"] = "state"
     result["reason"] = "bad_transition"
     try:
         settled = gate_state(state, event)
     except ValueError:
         return result
+    result["kind"] = kind
     result["state"] = settled
     result["verdict"] = decision
     result["stage"] = "settle"
